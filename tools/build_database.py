@@ -1032,10 +1032,17 @@ def build(args: argparse.Namespace) -> int:
             "generated_by": "tools/build_database.py",
             # Basenames, not full paths: these are the operator's own local copies of
             # Bosch/VAG files, and the generated JSON is committed to a public repo.
+            # The image is named by what it IS, not by its file name: a WinOLS
+            # export carries whatever the project was called, which for one of
+            # these was the name of the computer it was made on.
             "sources": {
                 "conversions": args.dam.name,
                 "channels": args.fr.name,
-                "addresses": args.image.name,
+                "addresses": (
+                    f"flash image of {identity.part}, Bosch software {identity.software}"
+                    if identity and identity.software
+                    else "flash image"
+                ),
                 "vs20_table_offset": args.vs20_table,
             },
             # How a connected ECU identifies itself. The McMESS responder serves any
