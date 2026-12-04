@@ -65,8 +65,12 @@ def auto_log_path(
     parts = [stamp]
     if part_number:
         # The family prefix is the same on every one of these, so the suffix is
-        # what actually distinguishes a log: 06A906018CG -> 018CG.
-        parts.append(part_number[-5:])
+        # what actually distinguishes a log: 06A906018CG -> 018CG, and
+        # 06A906018D -> 018D, whose suffix is one letter shorter.
+        part_number = part_number.strip()
+        parts.append(
+            part_number[6:] if part_number.startswith("06A906") else part_number[-5:]
+        )
     if tag:
         safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in tag)
         if safe.strip("-"):
@@ -219,6 +223,10 @@ class Recorder:
         #: numbers rather than an error, so this cannot be left to the operator.
         self.channel_set = channel_set
         self.verify_ecu = verify_ecu
+        #: What the ECU said about itself at the last handshake, or None before
+        #: one. The window reads it when the recorder fails: "this is a different
+        #: ECU, and there is a database for it" is something it can act on.
+        self.identity = None
         #: Extra inputs on their own ports, e.g. a wideband. They run on their own
         #: threads and are only ever sampled, never waited for, so a dead one costs
         #: a column of NaN rather than the log.
@@ -475,10 +483,11 @@ class Recorder:
             from .identify import identify
 
             try:
-                identity = identify(session, self.channel_set)
+                identity = identify(session, self.channel_set, self._channels)
             except McMessError as exc:
                 self._fail(f"could not identify the ECU: {exc}")
                 return False
+            self.identity = identity
             if not identity.safe_to_log:
                 self._fail(identity.describe().replace("\n", " "))
                 return False

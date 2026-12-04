@@ -14,6 +14,15 @@
    "length": 11,
    "text": "06A906018CG"
   },
+  "software": {
+   "version": "D02",
+   "hardware": "0261206518",
+   "software": "1037352127",
+   "system": "M3.83",
+   "damos": "3P1"
+  },
+  "also_verified": [],
+  "clock_mhz": 16,
   "damos": {
    "epk": "53/1/M3.82/05/400700/DAMOS30N/30N01/30N010101/110497/",
    "project": "R4 5VT 1.8l,04,0,0/5,2,07/97",

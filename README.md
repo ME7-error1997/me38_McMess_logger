@@ -13,9 +13,11 @@ anywhere, and run `McMessLogger.exe`. Nothing to install; the `README.txt` in th
 is the user's guide. Everything below is for running it from source, or
 [building that zip yourself](#building-a-release).
 
-Supports **06A906018CG** and **06A906018AQ**, one channel database each, with the
-connected ECU checked against the loaded database before anything is logged — see
-[ECU variants](#ecu-variants).
+Supports six ECUs of the family — **06A906018CG, AQ, R, AR, BB and D** — one channel
+database each. The logger asks the connected ECU which one it is and loads the right
+database by itself. Only the 018CG has been logged on a car; the others were worked
+out from their flash images — see [ECU variants](#ecu-variants) for what that does
+and does not prove.
 
 Runs from a **plain FTDI K-line cable** — no microcontroller adapter. The protocol needs
 9-bit serial frames, which are produced by pinning the UART's parity bit:
@@ -539,6 +541,7 @@ verify on the car.
 | `tests/test_logparse.py` | The datalog parser, against excerpts of real files |
 | `tests/test_viewer.py` | Reading a log: the window and chart, on Qt's offscreen platform |
 | `tests/test_live.py` | Logging: who owns the cursor, and what a session becomes |
+| `tests/test_family.py` | Every simulated ECU plugged into every database: who is let through |
 | `tests/test_profile.py` | Presets, the channel window, the colour window, and replay |
 
 ## Logging a wideband
@@ -739,62 +742,161 @@ and no parity switch at all.
 
 ## ECU variants
 
-**The M3.8 family shares a channel list but not a RAM layout.** Comparing the two
-images on hand, **121 of the 244 shared channels sit at different addresses** in
-`06A906018AQ` than in `06A906018CG`. The whole `0xC9xx`–`0xCFxx` region is shifted.
+Six ECUs of the 06A906018 family, one channel database each. **You do not pick one:**
+on connect the logger asks the ECU which it is and loads that database.
 
-Page 0 happens to agree exactly — all 22 channels, including rpm, load, throttle,
-both temperatures and battery — so the fast starter set reads the same either way.
-Everything above it does not.
+| ECU | Bosch hardware / software | System | Crystal | Status |
+|---|---|---|---|---|
+| **06A906018CG** | 0261206518 / 1037352127 (D02) | M3.8.3 | 16 MHz | **logged on cars**, conversions checked against VCDS |
+| **06A906018AQ** | 0261204678 / 1037358108 (D03), 1037359525 (D04) | M3.8.3 | 16 MHz | from the image; never on a cable |
+| **06A906018R** | 0261204673 / 1037358109 (D03) | M3.8.3 | 16 MHz | from the image; never on a cable |
+| **06A906018AR** | 0261204679 / 1037359522 (D07) | M3.8.3 | 16 MHz | from the image; never on a cable |
+| **06A906018BB** | 0261204800 / 1037359154 (D05) | M3.8.3 | 16 MHz | from the image; never on a cable |
+| **06A906018D** | 0261204254 / 1037357459 (D02) | M3.8.2 | 12 MHz | from the image; never on a cable; [the odd one](#the-018d-is-the-odd-one) |
 
-That makes using the wrong database the most dangerous mistake available here,
-because **it does not fail**. The handshake succeeds, every read is answered, no
-timeout fires; you simply get the neighbouring RAM cell, converted through the right
-formula into a number in an entirely believable range. A log like that is fiction
-you cannot spot by looking at it.
+"From the image" means exactly this: the database was generated from that ECU's flash
+dump, and three things were checked in the dump. None of them is a car.
 
-So the ECU is asked who it is. Every 018 image carries its part number as ASCII at
-`0xBF0A`, and the responder serves any address — below `0xC000` that address space
-is flash — so identifying the ECU is an 11-byte read over the same link that does
-the logging. On a mismatch the tools stop rather than warn:
+- **The logging routine is there.** The 018CG's McMESS code -- the start-up handler,
+  the byte responder, the baud-rate switch -- was located in each image by its bytes.
+  It is the same code instruction for instruction: same `0xA5`/`0xA6` request, same
+  `0x0C` reply, same 9-bit rule. Only the RAM addresses it uses for its own
+  bookkeeping differ.
+- **The ECU's own address table was found**, by the same structural test as before:
+  12 of 12 word pairs at the true offset, at most 7 anywhere else.
+- **The table agrees with the ECU's own program.** Wherever the 018CG's code touches a
+  channel's address, the same instruction in another image should touch the address
+  that image's table gives for the channel. It does, at about 96% of the
+  instructions that can be matched (757 of 784 in the 018AR), and the few that
+  differ are the same handful in every image -- including the A4 image whose DAMOS
+  is the ground truth -- so they are the matching going wrong, not the tables.
+
+### The family shares a channel list, not a RAM layout
+
+Channels at a different address, out of the 257 in the list:
+
+| | CG | AQ, R | AR, BB | D |
+|---|---|---|---|---|
+| **CG** | -- | 122 | 62 | 207 |
+| **AQ, R** | 122 | -- | 126 | 207 |
+| **AR, BB** | 62 | 126 | -- | 207 |
+
+The 018R is the 018AQ with another part number: the two images differ in six
+bytes, all of them in the identification block. The 018AR and 018BB share a layout too, and so do the two 018AQ software
+versions. Page 0 -- rpm, load, throttle, both temperatures -- agrees across all five
+256 KB images, so the fast starter set reads the same in any of them. Everything
+above it does not, and in the 018D not even page 0 does: rpm is at `0xA2`, not
+`0xA4`.
+
+That makes the wrong database the most dangerous mistake available here, because
+**it does not fail**. The handshake succeeds, every read is answered, no timeout
+fires; you simply get the neighbouring RAM cell, converted through the right formula
+into a number in an entirely believable range. A log like that is fiction you
+cannot spot by looking at it.
+
+### So the ECU is asked, twice
+
+The responder serves any address, and below `0xC000` that address space is flash.
+The ECU's own program image is readable over the logging link.
+
+**Which ECU are you?** Every image carries its part number as ASCII just below
+`0xC000` -- at `0xBF0A` in the 256 KB images, at `0xBF06` in the 018D -- and each
+database records where and what. That is an 11-byte read. If it is not the ECU the
+loaded database is for, the other databases are tried the same way, and the window
+acts on the answer: it loads that ECU's database, waits out the ECU's session
+timeout and connects again, saying so on the status bar. It remembers the ECU for
+next time, so this happens once per car, not once per session.
 
 ```
-ECU IDENTIFIES AS 06A906018AQ, but the loaded database is for 06A906018CG.
-Channel addresses differ across the M3.8 family, so logging now would read the
-wrong RAM cells and still look plausible.
-Use --database .../m38_018aq.json instead.
+This ECU is a 06A906018AR, not a 06A906018CG. Its database is loaded; connecting again in 4 s.
 ```
 
-Pick a database by part number — `--database 06A906018AQ` — or by path. Both the
-window and `probe.py` print which one is loaded, and the window keeps it in the
-status bar. `--skip-id-check` exists for a variant that stores its part number
-elsewhere; it is not for getting past a real mismatch.
+**Do you keep your channels where my database says?** One part number is sold with
+more than one software version, and nothing promises they share a layout. But the
+database's addresses were themselves read out of a table in the flash, and the
+connected ECU has that table. So for every channel about to be logged, its two-byte
+entry is read from the ECU and compared. A software version nobody has seen either
+passes, because its layout is the one in the database, or is refused by name:
+
+```
+ECU identifies as 06A906018AQ, the ECU this database is for, but its own address
+table disagrees for 1 of the 17 channels to be logged: LDSHK (database 0xCEDD, ECU 0xCEDF).
+This is a software version the database was not built from, and its RAM is laid
+out differently. Logging would read the wrong cells and still look plausible.
+```
+
+An ECU with no database at all is refused the same way, with the part number it
+gave. `--database 06A906018AQ` still exists, to look at a channel list with nothing
+connected. `--skip-id-check`, in the window and in `probe.py`, turns both questions
+off: it is for an ECU you have already checked against VCDS some other way, not for
+getting past a refusal you do not understand.
+
+`--demo --demo-ecu 06A906018AR` makes the simulator answer as that ECU, part number
+and address table included, whatever database is loaded. That is how all of the
+above is exercised with no hardware: `tests/test_family.py` plugs every simulated
+ECU into a logger holding every database.
+
+### The 018D is the odd one
+
+It is the generation before: 128 KB of flash instead of 256, M3.8.2, and a
+**12 MHz crystal** where the others have 16.
+
+- **The wire is the same.** Its baud-rate constants are `0x8005` and `0x8047`, which
+  at 12 MHz are the same 125 000 and 10 417 Bd. But the 85 ms start pulse is
+  counted in ECU task ticks, and whether a tick is still 10 ms on this hardware has
+  not been measured. If the handshake fails on an 018D, that is the first suspect.
+- **Injection time is on a different clock.** The DAMOS belongs to a 12 MHz ECU, and
+  its timer-derived conversions had to be scaled by 0.75 for the 16 MHz ones (see
+  the protocol notes, section 10). For the 018D they are used as the DAMOS states
+  them. That follows from the measurement on the 018CG; it is not a second
+  measurement.
+- **Six lambda channels are not confirmed:** `USVK`, `USHK`, `TVLR`, `TVLRH`, `ATV`,
+  `FLGLRH`. The 018D's table gives them the same addresses as every other image,
+  but more of its own code uses the address just below (`TVLR`: 3 instructions at
+  the table's `0xC81A`, 7 at `0xC818`). Either its older lambda controller really
+  works on a neighbouring variable there, or the table is stale for them; the image
+  alone cannot say. They stay loggable, their description starts with ADDRESS NOT
+  CONFIRMED, and the status bar counts them. `FR` itself is confirmed, 10 of 10.
+- It has five channels the others leave unfitted, all for EGR diagnosis
+  (`TAGR`, `TAGRLL`, `TAGRD`, `TIMAGRLL`, `TIMAGRTL`).
 
 ### Adding another ECU
 
-Point the builder at its binary. Nothing else is needed — the part number and the
-VS20 table offset are both found in the image:
+Point the builder at its binary. The part number, the software numbers, the crystal
+and the table offset are all found in the image:
 
 ```bash
 .venv\Scripts\python.exe tools\build_database.py --image path\to\that.bin
 ```
 
 It writes `mcmess/data/m38_<suffix>.json`, which the logger then discovers on its
-own. The VS20 table is located by a structural property rather than a signature
-scan: the FR lists every 16-bit channel as a pair, `X` and `X+1`, and only at the
-true offset does each `+1` entry resolve to exactly one past its base. Both known
-images score 12/12 there and at most 7/12 at any other offset.
+own. Images are not in this repository; `bins/` is ignored.
 
-Channels that came out of Ghidra rather than the VS20 table carry an `ecus` list in
+A second software version of an ECU that already has a database goes in with
+`--also`, which **checks** rather than assumes that it resolves every channel to the
+same address, and records it as verified:
+
+```bash
+.venv\Scripts\python.exe tools\build_database.py --image aq_358108.bin --also aq_359525.bin
+```
+
+The builder refuses an image in which it cannot find the McMESS baud-rate constants
+for either crystal, because that is also the cheapest sign that the image has no
+McMESS at all. What it cannot do is the code cross-check above: that was done by
+hand for these six, and a channel that fails it goes into
+`mcmess/data/doubts.json` by a person.
+
+Channels that came out of Ghidra rather than the table carry an `ecus` list in
 `mcmess/data/extra_channels.json` naming the images their addresses were read from,
 and are skipped for any other ECU. There is no way to carry a hand-found `0xCAxx`
 address to another variant safely.
 
 ## Channels and conversions
 
-**018CG: 249 channels, 229 in physical units. 018AQ: 244 and 226** — the difference
-is the five hand-found channels, which are pinned to the CG image they were read
-from. Each database is built from the reverse-engineering files into one
+**018CG: 249 channels, 229 in physical units. 018AQ, R, AR and BB: 244 and 226** —
+the difference is the five hand-found channels, which are pinned to the CG image
+they were read from. The 018D has 249 for another reason: five EGR channels the
+others leave unfitted. Each database is built from the reverse-engineering files into one
 self-contained JSON:
 
 ```bash
@@ -837,11 +939,13 @@ Four things worth knowing before you trust a log — all detailed in
   of channels.
 - **Not tested with the engine running.** Whether a session can be started, and held,
   with the engine turning is open.
-- **The 018AQ database has never seen an 018AQ.** It is generated from that ECU's own
-  image by the same code path that produced the CG one, and the VS20 offset it found
-  scores a perfect 12/12 on the word-pair test — but no 018AQ has been on the end of
-  a cable. The identity check means a wrong-database log is not a risk; an 018AQ that
-  does not answer at all, or answers differently, has simply not been ruled out.
+- **Five of the six databases have never seen their ECU.** The 018AQ, R, AR, BB and D
+  are generated from each ECU's own image by the code path that produced the CG one,
+  and checked against the image three ways (see [ECU variants](#ecu-variants)) — but
+  none has been on the end of a cable. The identity and layout checks mean a
+  wrong-address log is not the risk; an ECU that does not answer the start pulse, or
+  a conversion that is off on that software, has simply not been ruled out. One
+  session beside VCDS on each would settle it.
 - **No channel-set presets.** `--channels` takes a list on the command line, but there
   is no save/load of named sets in the window yet.
 

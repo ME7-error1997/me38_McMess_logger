@@ -57,7 +57,25 @@ def build_parser() -> argparse.ArgumentParser:
         default=1.0,
         help="play a --replay faster or slower than it was recorded (default 1)",
     )
-    parser.add_argument("--database", help="override the channel/conversion JSON")
+    parser.add_argument(
+        "--database",
+        help="the ECU to start with, as a part number (06A906018AQ) or a database "
+        "JSON. Not needed on the car: the logger asks the ECU which one it is on "
+        "connect and loads that database. Default: the one last connected to.",
+    )
+    parser.add_argument(
+        "--demo-ecu",
+        metavar="PART",
+        help="with --demo: which ECU the simulator pretends to be, e.g. "
+        "06A906018AR (default: whichever database is loaded)",
+    )
+    parser.add_argument(
+        "--skip-id-check",
+        action="store_true",
+        help="log without asking the ECU which one it is or where it keeps its "
+        "channels. Only for an ECU you have already checked against VCDS by other "
+        "means: with the wrong database every number is plausible and wrong.",
+    )
     parser.add_argument(
         "--profile",
         help="the preset to start with: which channels are logged, which are "
@@ -151,7 +169,10 @@ def main(argv: list[str] | None = None) -> int:
     args.log_dir = str(in_app_dir(args.log_dir))
 
     try:
-        channels = load_channels(args.database) if args.database else load_channels()
+        # No --database: the window starts with the ECU it last connected to.
+        channels = load_channels(args.database) if args.database else None
+        if getattr(args, "demo_ecu", None):
+            load_channels(args.demo_ecu)   # a typo should fail here, not on Connect
     except FileNotFoundError as exc:
         print(f"ERROR: {exc}")
         return 1

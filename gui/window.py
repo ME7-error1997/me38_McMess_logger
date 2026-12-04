@@ -118,6 +118,7 @@ def default_args() -> argparse.Namespace:
         connect=False, select=False, knock_base="auto", log_dir="logs", tag="",
         ask_filename=False, autorecord=True, smooth=False, opengl=False,
         replay=None, replay_speed=1.0, wb_port=None, log=None, screenshot=None,
+        demo_ecu=None, skip_id_check=False,
     )
 
 
@@ -214,9 +215,19 @@ class MainWindow(QtWidgets.QMainWindow):
         # and resized afterwards gives every extra pixel to the chart, and the
         # description column is squeezed out of the panel.
         self.resize(1560, 980)
-        self.channel_set = channels if channels is not None else load_channels()
+        self.settings = QtCore.QSettings("McMESS", "logviewer")
+        self.channel_set = (
+            channels if channels is not None else self._startup_channel_set()
+        )
         self.args = args or default_args()
         self._describe = describer(self.channel_set)
+        #: Set while the window is following the ECU onto another database, so
+        #: that a second mismatch in a row stops and says so instead of looping.
+        self._switched_database = False
+        #: How long to leave the line quiet before connecting again. The ECU
+        #: ignores a new start until its own two-second session timeout has run.
+        self.reconnect_delay_ms = 3500
+        self._demo_ecu_set: ChannelSet | None = None
 
         self.source: LogSource | LiveSource | None = None
         self.path: Path | None = None
@@ -241,7 +252,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._measured_rate = 0.0
         self._values_at = 0.0
         self._windows: list[QtWidgets.QMainWindow] = []
-        self.settings = QtCore.QSettings("McMESS", "logviewer")
 
         # A wideband (or any second input) is not in the channel database and
         # is never in a profile: it is not an ECU channel, and it cannot be
@@ -789,18 +799,10 @@ class MainWindow(QtWidgets.QMainWindow):
         # across the M3.8 family, so this is not decoration: with the wrong
         # database every reading above page 0 is a different RAM cell, and
         # still looks plausible.
-        part = self.channel_set.part_number or "unknown ECU"
-        caveat = QtWidgets.QLabel(f"{part}  ·  conversions inferred - see docs")
-        caveat.setObjectName("caveat")
-        caveat.setToolTip(
-            "There is no DAMOS for the 018CG. Conversion formulas come from\n"
-            "8D0907558E (Audi A4, M3.8.2, DAMOS 30N); the channel list and\n"
-            "addresses are the 018CG's own. Names are shared across the M3.8\n"
-            "family so the formulas are expected to apply, but this is an\n"
-            "inference, not a measurement.\n\n"
-            "See docs/mcmess-018cg.md section 7.1."
-        )
-        bar.addWidget(caveat)
+        self.ecu_label = QtWidgets.QLabel()
+        self.ecu_label.setObjectName("caveat")
+        self._update_ecu_label()
+        bar.addWidget(self.ecu_label)
         # Which sample the values are showing: live, your cursor, or the mouse.
         # A number on screen should never be ambiguous about that.
         self.source_label = QtWidgets.QLabel()
@@ -1729,13 +1731,15 @@ class MainWindow(QtWidgets.QMainWindow):
             if port == SIM_PORT:
                 from mcmess.simulator import make_demo_serial
 
-                factory = lambda: make_demo_serial(self.channel_set)  # noqa: E731
+                simulated = self._demo_channel_set()
+                factory = lambda: make_demo_serial(simulated)  # noqa: E731
             recorder = Recorder(
                 port=port,
                 channels=channels,
                 highspeed=bool(self.speed_combo.currentData()),
                 serial_factory=factory,
                 channel_set=self.channel_set,
+                verify_ecu=not getattr(self.args, "skip_id_check", False),
                 aux_sources=[self.aux_source] if self.aux_source else [],
                 derivations=self.derivations,
             )
@@ -1969,6 +1973,103 @@ class MainWindow(QtWidgets.QMainWindow):
             "the cursor on a sample, double click to see the whole log."
         )
 
+    # -- which ECU ----------------------------------------------------------
+
+    def _startup_channel_set(self) -> ChannelSet:
+        """The database to start with when none was asked for: the last ECU.
+
+        Somebody who logs one car, or one kind of car, should not see the
+        "this is a different ECU" detour at every start.
+        """
+        last = "" if _testing() else str(self.settings.value("database/last", "") or "")
+        if last:
+            try:
+                return load_channels(last)
+            except (FileNotFoundError, ValueError):
+                pass
+        return load_channels()
+
+    def _update_ecu_label(self) -> None:
+        meta = self.channel_set.meta
+        part = self.channel_set.part_number or "unknown ECU"
+        doubts = meta.get("doubts") or {}
+        text = f"{part}  \u00b7  conversions inferred - see docs"
+        if doubts:
+            text += f"  \u00b7  {len(doubts)} channels unconfirmed"
+        self.ecu_label.setText(text)
+        software = ", ".join(self.channel_set.software) or "unknown"
+        tip = (
+            f"Channel addresses are the {part}'s own, read out of its flash\n"
+            f"(Bosch software {software}). On connect the ECU is asked which\n"
+            "one it is, and where it keeps each channel being logged.\n\n"
+            "Conversion formulas come from the DAMOS of 8D0907558E (Audi A4,\n"
+            "M3.8.2): there is none for the 06A906018 family. Names are shared\n"
+            "across M3.8 so the formulas are expected to apply, but that is an\n"
+            "inference, not a measurement. Checked against VCDS on the 018CG\n"
+            "only.\n\n"
+        )
+        if doubts:
+            tip += (
+                "Address NOT confirmed by this ECU's own code, check against\n"
+                "VCDS before trusting: " + ", ".join(doubts) + ".\n\n"
+            )
+        self.ecu_label.setToolTip(tip + "See docs/mcmess-018cg.md sections 3.2 and 7.1.")
+
+    def use_database(self, database: str | Path) -> bool:
+        """Switch to another ECU's channel database. Not while connected."""
+        if self.recorder is not None:
+            return False
+        try:
+            channel_set = load_channels(str(database))
+        except (FileNotFoundError, ValueError) as exc:
+            self._warn("Cannot load that ECU's database", str(exc))
+            return False
+        self.channel_set = channel_set
+        self._describe = describer(channel_set)
+        self._names_cache = None
+        if channel_set.part_number and not _testing():
+            self.settings.setValue("database/last", channel_set.part_number)
+        self._update_ecu_label()
+        self._update_title()
+        return True
+
+    def _follow_ecu(self, identity) -> bool:
+        """The ECU said it is a different one, and there is a database for it.
+
+        Load that database and connect again. Returns False when there is
+        nothing to follow, and the caller reports the failure as it stands.
+        """
+        if identity is None or identity.status != "mismatch":
+            return False
+        if identity.suggestion is None or self._switched_database:
+            return False
+        was = self.channel_set.part_number or "the loaded database"
+        if not self.use_database(identity.suggestion):
+            return False
+        self._switched_database = True
+        seconds = self.reconnect_delay_ms / 1000.0
+        note = (
+            f"This ECU is a {identity.found}, not a {was}. Its database is "
+            f"loaded; connecting again in {seconds:.0f} s."
+        )
+        self.record_label.setText(f"switching to {identity.found}")
+        self.statusBar().showMessage(note, self.reconnect_delay_ms + 6000)
+        QtCore.QTimer.singleShot(self.reconnect_delay_ms, self._connect_again)
+        return True
+
+    def _connect_again(self) -> None:
+        if self.recorder is None and self._switched_database:
+            self.connect()
+
+    def _demo_channel_set(self) -> ChannelSet:
+        """Which ECU the simulator is: --demo-ecu, else the loaded database."""
+        part = getattr(self.args, "demo_ecu", None)
+        if not part:
+            return self.channel_set
+        if self._demo_ecu_set is None:
+            self._demo_ecu_set = load_channels(part)
+        return self._demo_ecu_set
+
     def _update_title(self) -> None:
         part = self.channel_set.part_number or "unknown ECU"
         title = f"McMESS logger {__version__} - Bosch M3.8 / {part}"
@@ -1999,11 +2100,22 @@ class MainWindow(QtWidgets.QMainWindow):
 
         if state == "error" and stats.last_error and stats.last_error != self._reported_error:
             self._reported_error = stats.last_error
+            identity = getattr(recorder, "identity", None)
             # Disconnect first, so the session that was lost is already on
             # screen as a log behind the message that says why.
             self._disconnect(note="link lost")
+            # A different ECU that there is a database for is not a failure to
+            # report: it is a question the ECU has just answered.
+            if self._follow_ecu(identity):
+                return
+            self._switched_database = False
             self._warn("Link failed", stats.last_error)
             return
+        if state == "running" and self._switched_database:
+            self._switched_database = False
+            self.statusBar().showMessage(
+                f"Connected to the {self.channel_set.part_number}.", 6000
+            )
         if state == FINISHED:
             self._disconnect(note="replay finished")
             return

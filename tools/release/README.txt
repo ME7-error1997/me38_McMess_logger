@@ -1,5 +1,5 @@
 McMESS logger @VERSION@
-Bosch M3.8 (VW/Audi 1.8T AGU) - 06A906018CG and 06A906018AQ
+Bosch M3.8 (VW/Audi 1.8T) - 06A906018CG, AQ, R, AR, BB and D
 =====================================================================
 
 Fast ECU logging over the K-line, and a viewer for the logs it makes.
@@ -104,12 +104,21 @@ THINGS TO KNOW
     related ECU (Audi A4 M3.8.2), because none exists for the 018CG
     itself. Channel names are shared across the family, so they are
     expected to be right, but that is an inference.
-  - It starts with the 06A906018CG channel list. For a 06A906018AQ
-    make a shortcut to the exe and add   --database 06A906018AQ
-    to its target. The program asks the ECU which one it is before
-    logging and stops if the list does not match: addresses differ
-    between ECUs, and the wrong list would give plausible, wrong
-    numbers rather than an error.
+  - Six ECUs are supported: 06A906018CG, AQ, R, AR, BB and D. You
+    do not choose. On connect the program asks the ECU which one it
+    is and loads that ECU's channel list; the first time on a
+    different ECU it says so and connects again a few seconds
+    later. It also asks the ECU where it keeps each channel and
+    refuses to log if that differs from its list: addresses differ
+    between ECUs and software versions, and the wrong list would
+    give plausible, wrong numbers rather than an error.
+  - Only the 018CG has been logged on cars. The other five were
+    worked out from their flash images and have not been on a
+    cable yet. If you log one, compare a few values with VCDS
+    first - and tell us how it went.
+  - The 018D is an older generation (12 MHz). If it does not answer
+    at all, that is the likely reason. Six of its lambda channels
+    are marked ADDRESS NOT CONFIRMED in the channel window.
   - A recording is only complete on disk once you stop recording or
     disconnect. Do not pull the plug on the laptop mid-pull.
   - Windows may warn that the program is from an unknown publisher.

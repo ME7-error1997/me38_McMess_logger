@@ -214,6 +214,26 @@ plain ASCII at the same place:
 So the tester can ask the ECU which variant it is, over the logging link, in 11 bytes
 and without any extra protocol. The logger does this on every successful handshake.
 
+**Since extended to six images** (018CG, AQ, R, AR, BB, D), which changed two things
+said here:
+
+- *"At the same place"* holds for the five 256 KB images. The 128 KB 018D starts its
+  identification block four bytes earlier, so its part number is at `0xBF06`. Each
+  database therefore records its own address, and an ECU is recognised by trying
+  each database's text at that database's address.
+- The part number is not enough. One part number ships with more than one software
+  version (two 018AQ versions are on hand; they share a layout, which is a fact
+  about those two). So after the part number matches, the logger reads the ECU's
+  own VS20 table entry for every channel it is about to log and compares it with
+  the database. `[RE]` for the table being there; reading it live is the same kind
+  of flash read as the part number and is `[VERIFY]` on hardware in the same way.
+
+The numbers for the wider family, the per-image evidence and the 018D's differences
+(12 MHz, six unconfirmed lambda channels) are in the README under *ECU variants*.
+The McMESS code itself -- init handler, responder, baud switch -- was located in all
+six images and is instruction-for-instruction the 018CG's, differing only in the RAM
+addresses of its own state. `[RE]` from byte comparison, not from disassembly.
+
 This matters more than it first looks. **The family shares the channel list but not
 the RAM layout**: 121 of the 244 shared channels resolve to different addresses in
 `018AQ` than in `018CG`, the `0xC9xx`-`0xCFxx` region being shifted wholesale, while

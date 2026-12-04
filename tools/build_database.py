@@ -58,6 +58,11 @@ DEFAULT_EXTRA = DATA_DIR / "extra_channels.json"
 #: FR and the DAMOS stays in 'description' and is never overwritten.
 DEFAULT_DESCRIPTIONS = DATA_DIR / "descriptions_en.json"
 
+#: Channels whose address the ECU's own code does not confirm, per part number.
+#: Editorial like the descriptions: the evidence is a person's reading of a
+#: cross-check, so it is written down here rather than recomputed.
+DEFAULT_DOUBTS = DATA_DIR / "doubts.json"
+
 #: The image the DAMOS above actually describes, plus its own VS20 table offset. Used
 #: only to re-verify the FMT:2 byte-order rule at build time -- the DAMOS's addresses
 #: are meaningless against the 018CG image.
@@ -405,19 +410,33 @@ def parse_dam(path: Path) -> tuple[dict[str, Conversion], dict]:
 #: 0.05 ms, MLQ025L is a clean 0.25 kg/h and matched air mass within 1%.
 CLOCK_CORRECTION = 0.75
 
+#: The crystal the DAMOS's own ECU runs on. An image built for the same crystal
+#: needs no correction at all; CLOCK_CORRECTION above is this over 16.
+DAMOS_CLOCK_MHZ = 12
+
 #: Quantisations that follow the CPU clock. All are "Quantisierung von te" family.
 CLOCK_SCALED = (
     "TEQL", "TEQL2", "TEQSL", "SIGTEQL", "TEQ32L", "TEQ32SL", "TEQST", "TEQ2048",
 )
 
 
-def apply_clock_correction(conversions: dict[str, Conversion]) -> list[str]:
+def apply_clock_correction(
+    conversions: dict[str, Conversion], clock_mhz: int = 16
+) -> list[str]:
     """Scale the timer-derived quantisations onto this ECU's clock.
 
     Scales the declared range with the formula, so validate_conversions() still
     checks a self-consistent pair rather than silently losing its grip on these.
+
+    An ECU on the DAMOS's own 12 MHz crystal is left alone: the DAMOS is already
+    right for it. That is an inference from the 16 MHz measurement, not a second
+    measurement -- nobody has put a 12 MHz 018 next to a VCDS log yet.
     """
     done: list[str] = []
+    if clock_mhz == DAMOS_CLOCK_MHZ:
+        return done
+    if clock_mhz != 16:
+        raise SystemExit(f"no clock correction is known for a {clock_mhz} MHz ECU")
     for name in CLOCK_SCALED:
         conv = conversions.get(name)
         if conv is None or conv.kind != "formula" or len(conv.coeffs) != 6:
@@ -585,33 +604,109 @@ def resolve_addresses(
     return out
 
 
-#: Where the Bosch part number sits in the fixed (unbanked) area of every 018 image
-#: seen so far, as both a file offset and a CPU data address -- below 0xC000 the two
-#: are the same. The McMESS responder serves any address, so this doubles as a live
-#: fingerprint: read 11 bytes here from a connected ECU and you know the variant.
-#: Confirmed at the same offset in the 018CG and 018AQ images.  [RE]
+#: Where the Bosch part number usually sits in the fixed (unbanked) area, as both a
+#: file offset and a CPU data address -- below 0xC000 the two are the same. The McMESS
+#: responder serves any address, so this doubles as a live fingerprint: read 11 bytes
+#: here from a connected ECU and you know the variant.  [RE]
+#:
+#: "Usually": the 256 KB M3.8.3 images (018CG, AQ, R, AR, BB) all have it at 0xBF0A.
+#: The 128 KB M3.8.2 image of the 018D starts its identification block four bytes
+#: earlier, at 0xBF06. So the address is found per image and stored in the database
+#: rather than assumed, and the logger reads whatever address its database names.
 PART_NUMBER_ADDR = 0xBF0A
 PART_NUMBER_LEN = 11
 PART_NUMBER_RE = re.compile(rb"06A ?906 ?018 ?[A-Z]{1,2}")
 
+#: The rest of the identification block, e.g.
+#:   "06A906018AQ 1.8L R4/5VT MOTR HS D03" "0261204678" "1037358108" "58/1/M3.8.3/..
+#:   ../DAMOS30P/30P0501-S/30P0501-S/050897/"
+_IDENT_NUMBERS = re.compile(rb"(D\d\d)(0261\d{6})(1037\d{6})")
+_IDENT_SYSTEM = re.compile(rb"/(M3\.[0-9.]+)/")
+_IDENT_DAMOS = re.compile(rb"/DAMOS(\w+)/")
+
+
+@dataclass
+class ImageIdentity:
+    """Who an image says it is, read out of its own identification block."""
+
+    part: str  # "06A906018R", no padding
+    addr: int  # where the part number starts
+    text: str  # the PART_NUMBER_LEN bytes at addr, padding included: the fingerprint
+    version: str = ""  # "D03"
+    hardware: str = ""  # Bosch hardware number, "0261204678"
+    software: str = ""  # Bosch software number, "1037358108"
+    system: str = ""  # "M3.8.3"
+    damos: str = ""  # "30P"
+
+    def to_json(self) -> dict:
+        return {
+            "version": self.version,
+            "hardware": self.hardware,
+            "software": self.software,
+            "system": self.system,
+            "damos": self.damos,
+        }
+
+    def describe(self) -> str:
+        return (
+            f"{self.part} {self.version}, Bosch {self.hardware} / {self.software}, "
+            f"{self.system or '?'}, DAMOS {self.damos or '?'}"
+        )
+
+
+def read_identity(image: Path) -> ImageIdentity | None:
+    """The ECU part number and software numbers out of an image."""
+    buf = image.read_bytes()
+    found = PART_NUMBER_RE.match(buf, PART_NUMBER_ADDR)
+    if found is None:
+        # Not at the usual place. Look through the fixed area just below 0xC000,
+        # where the identification block lives in every image seen.
+        found = PART_NUMBER_RE.search(buf, 0xBE00, 0xC000) or PART_NUMBER_RE.search(buf)
+    if found is None:
+        return None
+    addr = found.start()
+    part = found.group().decode("ascii").replace(" ", "")
+    text = buf[addr : addr + PART_NUMBER_LEN].decode("ascii", "replace")
+    identity = ImageIdentity(part=part, addr=addr, text=text)
+    block = buf[addr : addr + 160]
+    numbers = _IDENT_NUMBERS.search(block)
+    if numbers:
+        identity.version, identity.hardware, identity.software = (
+            g.decode("ascii") for g in numbers.groups()
+        )
+    system = _IDENT_SYSTEM.search(block)
+    if system:
+        identity.system = system.group(1).decode("ascii")
+    damos = _IDENT_DAMOS.search(block)
+    if damos:
+        identity.damos = damos.group(1).decode("ascii")
+    return identity
+
 
 def read_part_number(image: Path) -> str | None:
-    """The ECU part number out of an image, preferring the known fixed offset."""
+    """The ECU part number out of an image."""
+    identity = read_identity(image)
+    return identity.part if identity else None
+
+
+#: SP_BAUD reload words for the two McMESS speeds, as they sit side by side in the
+#: image's constant table: 125 000 Bd, then 10 417 Bd. The 80C196 divides the
+#: crystal by 16 * (reload + 1), so the pair names the crystal:
+#:
+#:     16 MHz:  0x8007 -> 125 000    0x805F -> 10 417      (018CG, AQ, R, AR, BB)
+#:     12 MHz:  0x8005 -> 125 000    0x8047 -> 10 417      (018D, and the A4 the
+#:                                                          DAMOS belongs to)
+#:
+#: Both give the same speeds on the wire, so the tester does nothing different.
+#: What changes is every conversion that counts timer ticks; see CLOCK_SCALED.
+_BAUD_WORDS = {16: bytes.fromhex("07805f80"), 12: bytes.fromhex("05804780")}
+
+
+def detect_clock_mhz(image: Path) -> int | None:
+    """The crystal an image was built for, from its McMESS baud-rate constants."""
     buf = image.read_bytes()
-    at = PART_NUMBER_ADDR
-    window = buf[at : at + PART_NUMBER_LEN]
-    if PART_NUMBER_RE.fullmatch(window):
-        return window.decode("ascii")
-    # Fall back to a scan: a variant that moved it is still worth identifying, but
-    # say so, because PART_NUMBER_ADDR is what the live fingerprint check reads.
-    found = PART_NUMBER_RE.search(buf)
-    if not found:
-        return None
-    print(
-        f"        NOTE: part number at 0x{found.start():05X}, not the expected "
-        f"0x{PART_NUMBER_ADDR:05X} -- the live fingerprint check will not match"
-    )
-    return found.group().decode("ascii")
+    found = [mhz for mhz, words in _BAUD_WORDS.items() if buf.count(words) == 1]
+    return found[0] if len(found) == 1 else None
 
 
 def find_vs20_table(image: Path, entries: list[FrEntry]) -> int:
@@ -744,11 +839,24 @@ def build(args: argparse.Namespace) -> int:
     print(f"        {len(conversions)} conversions, {len(ump)} variable records")
     print(f"        EPK {dam_meta.get('epk', '?')}")
 
-    corrected = apply_clock_correction(conversions)
+    clock = args.clock or detect_clock_mhz(args.image)
+    if clock is None:
+        raise SystemExit(
+            f"cannot tell which crystal {args.image.name} was built for: neither the "
+            "16 MHz nor the 12 MHz McMESS baud-rate pair is in it exactly once. "
+            "That also puts in doubt whether this image has McMESS at all. Pass "
+            "--clock 16 or --clock 12 only if you have found out by other means."
+        )
+    corrected = apply_clock_correction(conversions, clock)
     if corrected:
         print(
-            f"\n        {len(corrected)} te-quantisation(s) scaled by "
-            f"{CLOCK_CORRECTION} for this ECU's clock: {', '.join(sorted(corrected))}"
+            f"\n        {clock} MHz ECU: {len(corrected)} te-quantisation(s) scaled by "
+            f"{CLOCK_CORRECTION}: {', '.join(sorted(corrected))}"
+        )
+    else:
+        print(
+            f"\n        {clock} MHz ECU, the DAMOS's own clock: te-quantisations "
+            "left as the DAMOS states them"
         )
 
     print("\nvalidating formulas against their declared ranges")
@@ -769,8 +877,14 @@ def build(args: argparse.Namespace) -> int:
     )
 
     print(f"\nimage : {args.image}")
-    part = read_part_number(args.image)
-    print(f"        part number: {part or 'NOT FOUND'}")
+    identity = read_identity(args.image)
+    part = identity.part if identity else None
+    print(f"        identity: {identity.describe() if identity else 'NOT FOUND'}")
+    if identity and identity.addr != PART_NUMBER_ADDR:
+        print(
+            f"        part number at 0x{identity.addr:04X}, not the usual "
+            f"0x{PART_NUMBER_ADDR:04X}; the database records where"
+        )
     if args.vs20_table is None:
         args.vs20_table = find_vs20_table(args.image, entries)
         print(f"        VS20 table located at 0x{args.vs20_table:04X}")
@@ -778,13 +892,41 @@ def build(args: argparse.Namespace) -> int:
         print(f"        VS20 table at 0x{args.vs20_table:04X} (given on the command line)")
     addresses = resolve_addresses(args.image, args.vs20_table, entries)
 
+    # Other software versions of the same ECU that this database is ALSO right
+    # for. Checked, not assumed: the same part number does not promise the same
+    # RAM layout, so each one has to resolve every channel to the same address.
+    also_verified = []
+    for other in args.also or []:
+        other_identity = read_identity(other)
+        if other_identity is None:
+            raise SystemExit(f"--also {other.name}: no part number in the image")
+        other_table = find_vs20_table(other, entries)
+        other_addresses = resolve_addresses(other, other_table, entries)
+        differing = [
+            e.name for e in entries
+            if other_addresses.get(e.pseudo) != addresses.get(e.pseudo)
+        ]
+        if differing or other_table != args.vs20_table:
+            raise SystemExit(
+                f"--also {other.name}: {len(differing)} channels resolve differently "
+                f"(table at 0x{other_table:04X} against 0x{args.vs20_table:04X}), "
+                f"starting with {', '.join(differing[:6]) or 'none'}. It needs a "
+                "database of its own."
+            )
+        if detect_clock_mhz(other) != clock:
+            raise SystemExit(f"--also {other.name}: built for a different crystal")
+        print(f"        same layout confirmed for {other_identity.describe()}")
+        also_verified.append({"part_number": other_identity.part, **other_identity.to_json()})
+
     if args.out is None:
         if not part:
             raise SystemExit(
                 "no part number in the image and no --out given: cannot name the "
                 "output database. Pass --out explicitly."
             )
-        args.out = DATA_DIR / f"m38_{part[-5:].lower()}.json"
+        # "06A906018CG" -> m38_018cg.json, "06A906018R" -> m38_018r.json: everything
+        # after the 06A906 that the whole family shares.
+        args.out = DATA_DIR / f"m38_{part[6:].lower()}.json"
 
     channels = []
     rejected = []
@@ -900,10 +1042,16 @@ def build(args: argparse.Namespace) -> int:
             # address, so the logger reads these bytes at connect and refuses to log
             # through a database built for a different variant.
             "fingerprint": {
-                "addr": PART_NUMBER_ADDR,
+                "addr": identity.addr if identity else PART_NUMBER_ADDR,
                 "length": PART_NUMBER_LEN,
-                "text": part,
+                "text": identity.text if identity else part,
             },
+            # Which software this was read out of, and which other versions were
+            # checked to resolve every channel to the same address. A version
+            # that is in neither is not known to be wrong -- it is not known.
+            "software": identity.to_json() if identity else {},
+            "also_verified": also_verified,
+            "clock_mhz": clock,
             "damos": dam_meta,
             "caveat": (
                 f"There is no DAMOS for the {part or 'target'}. Conversion formulas are "
@@ -940,6 +1088,7 @@ def build(args: argparse.Namespace) -> int:
 
     merge_extra(payload, args.extra, part)
     merge_descriptions(payload, args.descriptions)
+    merge_doubts(payload, args.doubts, part)
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     # newline="" stops Python's text mode translating \n to \r\n on Windows. Without
@@ -1011,6 +1160,40 @@ def merge_descriptions(payload: dict, path: Path) -> None:
           f"from {path.name}")
     if missing:
         print(f"        WARNING: no description for {', '.join(missing)}")
+
+
+def merge_doubts(payload: dict, path: Path, part: str | None) -> None:
+    """Mark channels whose address is not trusted on this ECU.
+
+    The address of every channel comes from the ECU's own VS20 table, and for
+    most of them the ECU's own code agrees: the instruction that touches the
+    channel in one image touches the address its table names in another. Where
+    the code does NOT agree, the channel is listed in doubts.json with what was
+    seen, and carries a 'doubt' here. It stays in the database -- the table may
+    well be right -- but nobody should tune from it before checking it against
+    VCDS, and the window says so in the description column.
+    """
+    if not path.exists():
+        return
+    doubts = json.loads(path.read_text(encoding="utf-8")).get("ecus", {}).get(part or "", {})
+    if not doubts:
+        return
+    marked = []
+    for row in payload["channels"]:
+        why = doubts.get(row["name"])
+        if not why:
+            continue
+        row["doubt"] = why
+        row["description_en"] = (
+            "ADDRESS NOT CONFIRMED ON THIS ECU - check against VCDS first. "
+            + row.get("description_en", "")
+        ).strip()
+        marked.append(row["name"])
+    unknown = sorted(set(doubts) - set(marked))
+    if unknown:
+        raise SystemExit(f"{path.name} names channels this ECU does not have: {unknown}")
+    payload["meta"]["doubts"] = {name: doubts[name] for name in marked}
+    print(f"\n        {len(marked)} channels marked as doubted on {part}: {', '.join(marked)}")
 
 
 def merge_extra(payload: dict, path: Path, part: str | None) -> None:
@@ -1136,10 +1319,32 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="output JSON; defaults to mcmess/data/m38_<part suffix>.json",
     )
+    parser.add_argument(
+        "--doubts",
+        type=Path,
+        default=DEFAULT_DOUBTS,
+        help="channels whose address is not confirmed on an ECU, marked in its database",
+    )
+    parser.add_argument(
+        "--also",
+        type=Path,
+        action="append",
+        help="another image of the same ECU (a different software version) that must "
+        "resolve every channel to the same address; recorded as verified. Repeatable.",
+    )
+    parser.add_argument(
+        "--clock",
+        type=int,
+        choices=(12, 16),
+        default=None,
+        help="the ECU's crystal in MHz; read from the image's baud constants if omitted",
+    )
     parser.add_argument("--report", action="store_true", help="dump every conversion used")
     args = parser.parse_args(argv)
 
-    for label, path in (("DAMOS", args.dam), ("FR", args.fr), ("image", args.image)):
+    inputs = [("DAMOS", args.dam), ("FR", args.fr), ("image", args.image)]
+    inputs += [("--also image", path) for path in args.also or []]
+    for label, path in inputs:
         if not path.is_file():
             print(f"ERROR: {label} not found: {path}")
             return 1

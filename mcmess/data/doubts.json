@@ -1,0 +1,35 @@
+{
+ "_about": [
+  "Channels whose address is NOT trusted on a particular ECU, by part number.",
+  "",
+  "Every channel's address comes from the ECU's own VS20 table. For most channels the",
+  "ECU's own program agrees with it, and that can be shown without a disassembler: find",
+  "an instruction that touches the channel in an image whose layout is known, find the",
+  "same instruction in the other image by the bytes around it, and compare the address",
+  "it uses there with what that image's table says. Across the 256 KB images that check",
+  "agrees at about 96% of the instructions it can match, and the few that differ are the",
+  "same ones in every image, including the A4 whose DAMOS is the ground truth -- they",
+  "are the method matching the wrong instruction, not the table being wrong.",
+  "",
+  "The channels below are the exceptions that are not noise: in that one ECU, MORE of",
+  "the matched instructions use a neighbouring address than the one the table names.",
+  "Either that ECU's program really does use a neighbouring variable at those places",
+  "(an older version of the lambda controller, written differently), or its table is",
+  "stale for them. That cannot be settled from the image alone.",
+  "",
+  "tools/build_database.py marks each one in the generated database ('doubt', and a",
+  "warning at the front of the English description). They stay loggable: the table may",
+  "be right. Log one beside the same value in VCDS before believing it."
+ ],
+
+ "ecus": {
+  "06A906018D": {
+   "USVK": "table says 0xC816; 3 matched instructions agree, 1 uses 0xC814",
+   "USHK": "table says 0xC817; 1 matched instruction agrees, 1 uses 0xC815",
+   "TVLR": "table says 0xC81A; 3 matched instructions agree, 7 use 0xC818",
+   "TVLRH": "table says 0xC84A; 1 matched instruction agrees, 1 uses 0xC848",
+   "ATV": "table says 0xC848; 4 matched instructions agree, 5 use 0xC846",
+   "FLGLRH": "table says 0xC84C; 3 matched instructions agree, 10 use 0xC84B"
+  }
+ }
+}

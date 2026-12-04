@@ -50,7 +50,30 @@ def available_databases() -> dict[str, Path]:
 
 def database_for_part(part: str) -> Path | None:
     """The database built for this ECU part number, if one has been generated."""
-    return available_databases().get(part)
+    return available_databases().get(part.strip())
+
+
+def known_fingerprints() -> list[tuple[str, Path, int, int, str]]:
+    """(part number, database, address, length, text) for every database on disk.
+
+    The part number is not at the same address in every ECU of the family: the
+    256 KB images have it at 0xBF0A, the 128 KB image of the 018D four bytes
+    earlier. So "which ECU is this?" cannot be answered by one read at one
+    address -- it is answered by asking, for each database, whether the ECU has
+    that database's text at that database's address.
+    """
+    out = []
+    for part, path in available_databases().items():
+        try:
+            fp = json.loads(path.read_text(encoding="utf-8"))["meta"].get("fingerprint") or {}
+        except (OSError, json.JSONDecodeError, KeyError):
+            continue
+        if fp.get("text") and fp.get("addr") is not None:
+            out.append((
+                part, path, int(fp["addr"]),
+                int(fp.get("length", len(fp["text"]))), str(fp["text"]),
+            ))
+    return out
 
 
 # --------------------------------------------------------------------- word order
@@ -494,6 +517,33 @@ class ChannelSet:
         if not fp.get("text") or fp.get("addr") is None:
             return None
         return int(fp["addr"]), int(fp.get("length", len(fp["text"]))), str(fp["text"])
+
+    @property
+    def table_offset(self) -> int | None:
+        """Where the ECU's own VS20 address table sits in its flash, or None.
+
+        The database was built by reading that table out of an image. The same
+        table is readable from a connected ECU -- it is flash below 0xC000, and
+        the responder serves any address -- so the logger can ask the ECU itself
+        where a channel lives and compare. See mcmess/identify.py.
+        """
+        offset = (self.meta.get("sources") or {}).get("vs20_table_offset")
+        return int(offset) if offset is not None else None
+
+    def table_entry(self, channel: Channel) -> int | None:
+        """The flash address of this channel's entry in the ECU's table."""
+        offset = self.table_offset
+        if offset is None or not channel.pseudo or channel.pseudo < 0x2000:
+            return None
+        return offset + 2 * (channel.pseudo - 0x2000)
+
+    @property
+    def software(self) -> list[str]:
+        """Bosch software numbers this database is known to be right for."""
+        meta = self.meta
+        numbers = [(meta.get("software") or {}).get("software", "")]
+        numbers += [v.get("software", "") for v in meta.get("also_verified") or []]
+        return [n for n in numbers if n]
 
     def get(self, name: str) -> Channel:
         try:

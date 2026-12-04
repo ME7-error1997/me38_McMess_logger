@@ -416,6 +416,34 @@ class EngineModel:
 DEMO_RTT_S = 0.0025
 
 
+def flash_image(channels: ChannelSet) -> dict[int, int]:
+    """The parts of an ECU's flash the logger reads to find out what it is.
+
+    Two things, both placed where this database says a real ECU keeps them:
+
+    * the part number, as ASCII in the identification block
+    * the VS20 address table: for each channel, the little-endian address of
+      its RAM cell
+
+    So a fake ECU built from the 018AQ database answers exactly as an 018AQ
+    does -- including to a logger that has the 018CG database loaded, which is
+    how the "this is a different ECU" path gets exercised with no hardware.
+    """
+    flash: dict[int, int] = {}
+    fingerprint = channels.fingerprint
+    if fingerprint is not None:
+        addr, _length, text = fingerprint
+        for offset, char in enumerate(text):
+            flash[addr + offset] = ord(char)
+    for channel in channels:
+        entry = channels.table_entry(channel)
+        if entry is None:
+            continue
+        flash[entry] = channel.addr & 0xFF
+        flash[entry + 1] = (channel.addr >> 8) & 0xFF
+    return flash
+
+
 def make_demo_serial(
     channels: ChannelSet, rtt_s: float = DEMO_RTT_S, **kwargs
 ) -> FakeEcuSerial:
@@ -428,11 +456,7 @@ def make_demo_serial(
     # into "flash" at the address the database says to look. Without this the demo
     # would be rejected by the ECU check as an unidentifiable ECU -- correctly, but
     # uselessly, since the whole point of --demo is to run with no hardware.
-    fingerprint = channels.fingerprint
-    if fingerprint is not None:
-        addr, _length, text = fingerprint
-        for offset, char in enumerate(text):
-            memory[addr + offset] = ord(char)
+    memory.update(flash_image(channels))
     fake = FakeEcuSerial(memory=memory, rtt_s=rtt_s, **kwargs)
     fake.model = EngineModel(channels, memory)
     return fake
