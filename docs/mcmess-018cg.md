@@ -234,6 +234,11 @@ The McMESS code itself -- init handler, responder, baud switch -- was located in
 six images and is instruction-for-instruction the 018CG's, differing only in the RAM
 addresses of its own state. `[RE]` from byte comparison, not from disassembly.
 
+**A seventh image, and it is not a 06A906018:** the `8D0907558E` (Audi A4 / Passat,
+M3.8.2, 12 MHz, 128 KB). Same code, same table structure (at `0x0A10`), part number
+at `0xBF0A`. It matters beyond being one more ECU because it is the part number the
+conversion DAMOS was written for -- see 7.1 and 7.4.
+
 This matters more than it first looks. **The family shares the channel list but not
 the RAM layout**: 121 of the 244 shared channels resolve to different addresses in
 `018AQ` than in `018CG`, the `0xC9xx`-`0xCFxx` region being shifted wholesale, while
@@ -410,6 +415,12 @@ own. Conversion names are shared across the M3.8 family so the formulas are expe
 apply, but this is a cross-image inference, not a measurement. The caveat ships with the
 data in the JSON's `meta.caveat` and prints under `probe.py channels --provenance`.
 
+The one database this caveat does not apply to is the `8D0907558E`'s own. There the
+DAMOS and the image are the same ECU (the DAMOS a revision earlier, 30N01 against the
+image's 30N03), and the image's VS20 table puts 233 of the 234 channels the DAMOS
+names at exactly the DAMOS address. `[RE]`; like every ECU but the 018CG it has not
+been on a cable.
+
 ### 7.2 The DAMOS conversion format
 
 A `/REG` record declares a conversion; the `/REP` record immediately after it carries
@@ -481,6 +492,15 @@ swapping in a different DAMOS or FR revision cannot silently invalidate it.
 One entry, `QAD+1`, resolves `+2` past its DAMOS address: `QAD` spans `0xC3F4`–`0xC3F7`
 (`QADLL` starts at `0xC3F8`), so the entry addresses the upper word of a 4-byte
 variable. Reported separately from conflicts.
+
+**Correction, from a later image.** "The A4 image" above is software 1037359157, and
+its identification block says it is a `4B0907557B` on DAMOS 3N1 -- a close relative of
+the DAMOS's ECU, not the same one. Only 198 of the 234 channels the DAMOS names are at
+the DAMOS address in it; the rest are a byte or two away, which is also what the
+`QAD+1` exception was. Held against a real `8D0907558E` image (software 1037358123)
+the rule comes out cleaner, not weaker: 35 of 35 without the suffix, **46 of 46**
+with it, no exception. Pass that image as `--damos-image` (table at `0x0A10`) to
+reproduce it.
 
 Which byte is most significant does **not** come from this evidence — it follows from
 the 80C196 being little-endian, so the base address holds the low byte. That is the one

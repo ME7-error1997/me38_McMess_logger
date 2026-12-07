@@ -63,9 +63,16 @@ DEFAULT_DESCRIPTIONS = DATA_DIR / "descriptions_en.json"
 #: cross-check, so it is written down here rather than recomputed.
 DEFAULT_DOUBTS = DATA_DIR / "doubts.json"
 
-#: The image the DAMOS above actually describes, plus its own VS20 table offset. Used
-#: only to re-verify the FMT:2 byte-order rule at build time -- the DAMOS's addresses
-#: are meaningless against the 018CG image.
+#: An image close enough to the DAMOS's ECU to re-verify the FMT:2 byte-order rule at
+#: build time, plus its own VS20 table offset -- the DAMOS's addresses are meaningless
+#: against the 018CG image.
+#:
+#: This was long described as "the image the DAMOS actually describes". It is not: its
+#: identification block says 4B0907557B, DAMOS 3N1, and 36 of the 234 channels the
+#: DAMOS names are a byte or two off in it. The DAMOS's own ECU is the 8D0907558E;
+#: with an image of that, pass --damos-image and --damos-vs20-table 0x0A10 and the
+#: rule holds with no exception at all. The default stays as it was so that the
+#: databases already generated regenerate byte for byte.
 DEFAULT_DAMOS_IMAGE = (
     RE_ROOT / "Damoses" / "WinOLS(Audi A4 (Original) 359157 csnone Audi A4 ).bin"
 )
@@ -615,7 +622,10 @@ def resolve_addresses(
 #: rather than assumed, and the logger reads whatever address its database names.
 PART_NUMBER_ADDR = 0xBF0A
 PART_NUMBER_LEN = 11
-PART_NUMBER_RE = re.compile(rb"06A ?906 ?018 ?[A-Z]{1,2}")
+#: A VAG part number: 06A906018CG, 8D0907558E, 4B0907557B. Not only the 06A906018
+#: family -- the same Bosch M3.8 went into the longitudinal cars under 8D0/4B0
+#: numbers, and the 8D0907558E is the one the conversion DAMOS was written for.
+PART_NUMBER_RE = re.compile(rb"[0-9][0-9A-Z]{2} ?90[67] ?[0-9]{3} ?[A-Z]{1,2}")
 
 #: The rest of the identification block, e.g.
 #:   "06A906018AQ 1.8L R4/5VT MOTR HS D03" "0261204678" "1037358108" "58/1/M3.8.3/..
@@ -825,6 +835,31 @@ def check_word_order(
     return result
 
 
+def compare_with_damos(ump: dict[str, UmpVariable], channels: list[dict]) -> dict:
+    """Hold an image's channel addresses against the addresses its own DAMOS states.
+
+    Only meaningful when the DAMOS and the image are the same ECU. Then it is the
+    strongest evidence there is that the FR's channel list lines up with this
+    image's table entry for entry: two independent sources, the table in the flash
+    and the variable list in the DAMOS, naming the same cell for the same name.
+    """
+    same, named, different = 0, 0, []
+    for channel in channels:
+        name = channel["name"]
+        variable = ump.get(name[:-2] if name.endswith("+1") else name)
+        if variable is None:
+            continue
+        named += 1
+        # A "+1" name is the second byte of its variable, whatever width the FR
+        # gives the entry: some list only the high byte, as a one-byte channel.
+        base = channel["addr"] - 1 if name.endswith("+1") else channel["addr"]
+        if base == variable.addr:
+            same += 1
+        else:
+            different.append(f"{name}: table 0x{base:04X}, DAMOS 0x{variable.addr:04X}")
+    return {"named": named, "same": same, "different": different}
+
+
 # ======================================================================== build
 
 
@@ -924,8 +959,9 @@ def build(args: argparse.Namespace) -> int:
                 "no part number in the image and no --out given: cannot name the "
                 "output database. Pass --out explicitly."
             )
-        # "06A906018CG" -> m38_018cg.json, "06A906018R" -> m38_018r.json: everything
-        # after the 06A906 that the whole family shares.
+        # "06A906018CG" -> m38_018cg.json, "06A906018R" -> m38_018r.json,
+        # "8D0907558E" -> m38_558e.json: everything after the six characters that
+        # name the car line and the kind of part, which is how people say them.
         args.out = DATA_DIR / f"m38_{part[6:].lower()}.json"
 
     channels = []
@@ -962,6 +998,18 @@ def build(args: argparse.Namespace) -> int:
         channels.append(row)
 
     print(f"\n        {len(channels)} channels kept, {len(rejected)} rejected")
+
+    # Is this the ECU the DAMOS was written for? Then the DAMOS states each
+    # variable's address outright, and the image's table can be held against it.
+    damos_addresses = None
+    if part and dam_meta.get("part_number") == part:
+        damos_addresses = compare_with_damos(ump, channels)
+        print(
+            f"        the DAMOS is this ECU's own: {damos_addresses['same']} of "
+            f"{damos_addresses['named']} channels it names are at exactly its address"
+        )
+        for line in damos_addresses["different"]:
+            print(f"          elsewhere: {line}")
 
     word_evidence = check_word_order(ump, entries, args)
     print(
@@ -1061,7 +1109,14 @@ def build(args: argparse.Namespace) -> int:
             "clock_mhz": clock,
             "damos": dam_meta,
             "caveat": (
-                f"There is no DAMOS for the {part or 'target'}. Conversion formulas are "
+                f"Conversion formulas are from the DAMOS of this same ECU, {part} "
+                f"(M3.8.2, DAMOS 30N), in an earlier revision than the image: "
+                f"{damos_addresses['same']} of the {damos_addresses['named']} channels "
+                "the DAMOS names sit at exactly the address it gives. The channel "
+                "list comes from FR 30O and the addresses from the image. Not yet "
+                "logged on a car."
+                if damos_addresses
+                else f"There is no DAMOS for the {part or 'target'}. Conversion formulas are "
                 "taken from 8D0907558E (Audi A4, M3.8.2, DAMOS 30N) while the channel "
                 "list comes from FR 30O and the addresses from this ECU's own image. "
                 "Conversion names are shared across the M3.8 family, so the formulas "
@@ -1092,6 +1147,11 @@ def build(args: argparse.Namespace) -> int:
         "channels": channels,
         "rejected": rejected,
     }
+
+    if damos_addresses:
+        # Only present in the database of the ECU the DAMOS belongs to, so the
+        # others regenerate byte for byte as they were.
+        payload["meta"]["damos_addresses"] = damos_addresses
 
     merge_extra(payload, args.extra, part)
     merge_descriptions(payload, args.descriptions)

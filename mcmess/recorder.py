@@ -64,12 +64,12 @@ def auto_log_path(
     stamp = time.strftime("%Y-%m-%d_%H-%M-%S", now or time.localtime())
     parts = [stamp]
     if part_number:
-        # The family prefix is the same on every one of these, so the suffix is
-        # what actually distinguishes a log: 06A906018CG -> 018CG, and
-        # 06A906018D -> 018D, whose suffix is one letter shorter.
+        # The first six characters name the car line and the kind of part, so
+        # what follows is what actually distinguishes a log: 06A906018CG ->
+        # 018CG, 06A906018D -> 018D (one letter shorter), 8D0907558E -> 558E.
         part_number = part_number.strip()
         parts.append(
-            part_number[6:] if part_number.startswith("06A906") else part_number[-5:]
+            part_number[6:] if part_number[3:6] in ("906", "907") else part_number[-5:]
         )
     if tag:
         safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in tag)

@@ -1,4 +1,4 @@
-"""Checks for the rest of the 06A906018 family. No hardware needed.
+"""Checks for the rest of the M3.8 family. No hardware needed.
 
     py tests/test_family.py
 
@@ -39,7 +39,10 @@ FAILURES: list[str] = []
 FAMILY = (
     "06A906018AQ", "06A906018AR", "06A906018BB",
     "06A906018CG", "06A906018D", "06A906018R",
+    "8D0907558E",
 )
+#: The 128 KB M3.8.2 ECUs, on a 12 MHz crystal. The rest are 256 KB at 16 MHz.
+TWELVE_MHZ = ("06A906018D", "8D0907558E")
 #: Pairs of part numbers that are different ECUs with the same RAM layout.
 SAME_LAYOUT = {frozenset(("06A906018AQ", "06A906018R")),
                frozenset(("06A906018AR", "06A906018BB"))}
@@ -89,7 +92,7 @@ def main() -> int:
     preset = load_profile(DEFAULT_PROFILE).log
 
     print("One database per ECU")
-    check("all six are on disk", sorted(available_databases()), sorted(FAMILY))
+    check("all seven are on disk", sorted(available_databases()), sorted(FAMILY))
     for part, cs in sets.items():
         addr, length, text = cs.fingerprint
         check(f"{part}: fingerprint is its own part number", text.strip(), part)
@@ -114,6 +117,9 @@ def main() -> int:
     check("a one-letter suffix",
           auto_log_path("nowhere", "06A906018D", now=stamp).name,
           "2026-01-02_03-04-05_018D.csv")
+    check("a part number that is not a 06A906018",
+          auto_log_path("nowhere", "8D0907558E", now=stamp).name,
+          "2026-01-02_03-04-05_558E.csv")
 
     print("\nWhat the images said about each other")
     check("the 018D keeps its part number somewhere else",
@@ -133,12 +139,12 @@ def main() -> int:
     check("the 018AR is not the 018CG", differing("06A906018AR", "06A906018CG") > 50, True)
     check("the 018AR is not the 018AQ", differing("06A906018AR", "06A906018AQ") > 100, True)
     check("the 018D moves even rpm", sets["06A906018D"].by_name["N40"].addr, 0xA2)
-    check("which no 256 KB image does",
+    check("which no other image does",
           {sets[p].by_name["N40"].addr for p in FAMILY if p != "06A906018D"}, {0xA4})
 
-    print("\nThe crystal: 16 MHz everywhere but the 018D")
+    print("\nThe crystal: 16 MHz in the 256 KB ECUs, 12 MHz in the 128 KB ones")
     clocks = {part: cs.meta.get("clock_mhz") for part, cs in sets.items()}
-    check("clock per ECU", clocks, {p: (12 if p == "06A906018D" else 16) for p in FAMILY})
+    check("clock per ECU", clocks, {p: (12 if p in TWELVE_MHZ else 16) for p in FAMILY})
     ti_d = sets["06A906018D"].by_name["TI0"].physical(1000)
     ti_cg = sets["06A906018CG"].by_name["TI0"].physical(1000)
     check("injection time is 4/3 longer per count at 12 MHz",
@@ -146,6 +152,22 @@ def main() -> int:
     check("load is not clock-scaled",
           sets["06A906018D"].by_name["TL"].physical(100),
           sets["06A906018CG"].by_name["TL"].physical(100))
+
+    print("\nThe ECU the DAMOS was written for")
+    own = sets["8D0907558E"]
+    held = own.meta.get("damos_addresses") or {}
+    check("its table agrees with its DAMOS on all but one channel",
+          (held.get("named"), held.get("same"),
+           [line.split(":")[0] for line in held.get("different", [])]),
+          (234, 233, ["TLROH"]))
+    check("its injection time is the DAMOS's, unscaled",
+          own.by_name["TI0"].physical(1000), ti_d)
+    check("no other database claims a DAMOS of its own",
+          [p for p in FAMILY if p != "8D0907558E" and sets[p].meta.get("damos_addresses")], [])
+    check("it is not the 018D, though both run at 12 MHz",
+          differing("8D0907558E", "06A906018D") > 150, True)
+    check("and it keeps its part number where the 256 KB ECUs do",
+          own.fingerprint[0], 0xBF0A)
 
     print("\nDoubted channels are said to be doubted")
     doubts = sets["06A906018D"].meta.get("doubts") or {}

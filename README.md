@@ -13,8 +13,8 @@ anywhere, and run `McMessLogger.exe`. Nothing to install; the `README.txt` in th
 is the user's guide. Everything below is for running it from source, or
 [building that zip yourself](#building-a-release).
 
-Supports six ECUs of the family — **06A906018CG, AQ, R, AR, BB and D** — one channel
-database each. The logger asks the connected ECU which one it is and loads the right
+Supports seven ECUs — **06A906018CG, AQ, R, AR, BB and D**, and the **8D0907558E** of
+the Audi A4 and Passat — one channel database each. The logger asks the connected ECU which one it is and loads the right
 database by itself. Only the 018CG has been logged on a car; the others were worked
 out from their flash images — see [ECU variants](#ecu-variants) for what that does
 and does not prove.
@@ -742,8 +742,9 @@ and no parity switch at all.
 
 ## ECU variants
 
-Six ECUs of the 06A906018 family, one channel database each. **You do not pick one:**
-on connect the logger asks the ECU which it is and loads that database.
+Seven ECUs, one channel database each: six of the 06A906018 family, and the
+8D0907558E that the longitudinal cars (Audi A4, Passat) carry. **You do not pick
+one:** on connect the logger asks the ECU which it is and loads that database.
 
 | ECU | Bosch hardware / software | System | Crystal | Status |
 |---|---|---|---|---|
@@ -753,6 +754,7 @@ on connect the logger asks the ECU which it is and loads that database.
 | **06A906018AR** | 0261204679 / 1037359522 (D07) | M3.8.3 | 16 MHz | from the image; never on a cable |
 | **06A906018BB** | 0261204800 / 1037359154 (D05) | M3.8.3 | 16 MHz | from the image; never on a cable |
 | **06A906018D** | 0261204254 / 1037357459 (D02) | M3.8.2 | 12 MHz | from the image; never on a cable; [the odd one](#the-018d-is-the-odd-one) |
+| **8D0907558E** | 0261204805 / 1037358123 (D02) | M3.8.2 | 12 MHz | from the image; never on a cable; [the DAMOS is its own](#the-8d0907558e-has-a-damos-of-its-own) |
 
 "From the image" means exactly this: the database was generated from that ECU's flash
 dump, and three things were checked in the dump. None of them is a car.
@@ -768,25 +770,27 @@ dump, and three things were checked in the dump. None of them is a car.
   channel's address, the same instruction in another image should touch the address
   that image's table gives for the channel. It does, at about 96% of the
   instructions that can be matched (757 of 784 in the 018AR), and the few that
-  differ are the same handful in every image -- including the A4 image whose DAMOS
-  is the ground truth -- so they are the matching going wrong, not the tables.
+  differ are the same handful in every image -- including the 8D0907558E, whose
+  table is confirmed by its own DAMOS -- so they are the matching going wrong, not
+  the tables.
 
 ### The family shares a channel list, not a RAM layout
 
 Channels at a different address, out of the 257 in the list:
 
-| | CG | AQ, R | AR, BB | D |
-|---|---|---|---|---|
-| **CG** | -- | 122 | 62 | 207 |
-| **AQ, R** | 122 | -- | 126 | 207 |
-| **AR, BB** | 62 | 126 | -- | 207 |
+| | CG | AQ, R | AR, BB | D | 8D0907558E |
+|---|---|---|---|---|---|
+| **CG** | -- | 122 | 62 | 207 | 116 |
+| **AQ, R** | 122 | -- | 126 | 207 | 116 |
+| **AR, BB** | 62 | 126 | -- | 207 | 126 |
+| **8D0907558E** | 116 | 116 | 126 | 207 | -- |
 
 The 018R is the 018AQ with another part number: the two images differ in six
 bytes, all of them in the identification block. The 018AR and 018BB share a layout too, and so do the two 018AQ software
 versions. Page 0 -- rpm, load, throttle, both temperatures -- agrees across all five
-256 KB images, so the fast starter set reads the same in any of them. Everything
-above it does not, and in the 018D not even page 0 does: rpm is at `0xA2`, not
-`0xA4`.
+256 KB images and the 8D0907558E, so the fast starter set reads the same in any of
+them. Everything above it does not, and in the 018D not even page 0 does: rpm is at
+`0xA2`, not `0xA4`.
 
 That makes the wrong database the most dangerous mistake available here, because
 **it does not fail**. The handshake succeeds, every read is answered, no timeout
@@ -860,6 +864,39 @@ It is the generation before: 128 KB of flash instead of 256, M3.8.2, and a
 - It has five channels the others leave unfitted, all for EGR diagnosis
   (`TAGR`, `TAGRLL`, `TAGRD`, `TIMAGRLL`, `TIMAGRTL`).
 
+### The 8D0907558E has a DAMOS of its own
+
+Every other database borrows its conversion formulas from the DAMOS of a different
+ECU. This one does not: `8D0907558E.DAM` is the DAMOS of this part number, so for
+this ECU there are two independent sources for where a channel lives -- the address
+table in the flash, and the variable list in the DAMOS.
+
+- **They agree: 233 of the 234 channels the DAMOS names are at exactly the address
+  it gives.** The one that is not, `TLROH`, is the same in every image: the table
+  points it at a page-0 register (`0xBA`), the DAMOS at `0xCA5E`. That is the best
+  evidence any of the seven has that the channel list lines up with the table entry
+  for entry, and it is why this ECU has nothing in `doubts.json`.
+- **Not the same revision.** The DAMOS is 30N01 of April 1997; the image is software
+  1037358123, 30N03 of September 1997. The agreement above is what says the layout
+  did not move between them, for the channels in the list.
+- **The conversions are used as the DAMOS states them.** It is a 12 MHz ECU, the
+  DAMOS's own clock, so nothing is scaled.
+- **It is not an 018D**, although both are 128 KB, M3.8.2 and 12 MHz: 207 channels
+  sit elsewhere, and its part number is at `0xBF0A` like the 256 KB images. What it
+  shares with the 018D is the open question about the start pulse on a 12 MHz ECU.
+- **The image it was built from is a tuned file, not an original read.** The address
+  table, the identification block and the logging code are where and what they are
+  in the other images, and a tune changes maps, not where the program keeps its
+  variables. But it has not been compared with an untouched 8D0907558E.
+
+It also corrected something said here before. The image this project used as "the
+A4 the DAMOS belongs to" (software 1037359157) turns out to be a **4B0907557B on
+DAMOS 3N1** -- a close relative, not the same ECU: 198 of the 234 channels at the
+DAMOS address, the other 36 a byte or two away. Nothing built on it was wrong (it
+was only used to derive the `+1` rule for 16-bit channels, which the real image
+confirms without exception: 35 of 35 and 46 of 46), but it was never the ground
+truth it was called.
+
 ### Adding another ECU
 
 Point the builder at its binary. The part number, the software numbers, the crystal
@@ -883,7 +920,7 @@ same address, and records it as verified:
 The builder refuses an image in which it cannot find the McMESS baud-rate constants
 for either crystal, because that is also the cheapest sign that the image has no
 McMESS at all. What it cannot do is the code cross-check above: that was done by
-hand for these six, and a channel that fails it goes into
+hand for these seven, and a channel that fails it goes into
 `mcmess/data/doubts.json` by a person.
 
 Channels that came out of Ghidra rather than the table carry an `ecus` list in
@@ -893,7 +930,7 @@ address to another variant safely.
 
 ## Channels and conversions
 
-**018CG: 249 channels, 229 in physical units. 018AQ, R, AR and BB: 244 and 226** —
+**018CG: 249 channels, 229 in physical units. 018AQ, R, AR, BB and 8D0907558E: 244 and 226** —
 the difference is the five hand-found channels, which are pinned to the CG image
 they were read from. The 018D has 249 for another reason: five EGR channels the
 others leave unfitted. Each database is built from the reverse-engineering files into one
@@ -939,8 +976,8 @@ Four things worth knowing before you trust a log — all detailed in
   of channels.
 - **Not tested with the engine running.** Whether a session can be started, and held,
   with the engine turning is open.
-- **Five of the six databases have never seen their ECU.** The 018AQ, R, AR, BB and D
-  are generated from each ECU's own image by the code path that produced the CG one,
+- **Six of the seven databases have never seen their ECU.** The 018AQ, R, AR, BB, D
+  and the 8D0907558E are generated from each ECU's own image by the code path that produced the CG one,
   and checked against the image three ways (see [ECU variants](#ecu-variants)) — but
   none has been on the end of a cable. The identity and layout checks mean a
   wrong-address log is not the risk; an ECU that does not answer the start pulse, or
@@ -976,8 +1013,11 @@ M38_RE_ROOT="/path/to/M3.8" .venv/Scripts/python.exe tools/build_database.py --r
 .venv\Scripts\python.exe tools\build_database.py --dam PATH --fr PATH --image PATH
 ```
 
-The layout under `M38_RE_ROOT` is the one in the table. The A4 image is also used, at
-`--damos-image`, purely to re-verify the 16-bit byte-order rule at build time.
+The layout under `M38_RE_ROOT` is the one in the table. One more image is used, at
+`--damos-image`, purely to re-verify the 16-bit byte-order rule at build time: by
+default a 4B0907557B, a close relative of the DAMOS's ECU. If you have an
+8D0907558E image, that is the DAMOS's own -- pass it with
+`--damos-image that.bin --damos-vs20-table 0x0A10`.
 
 ## Licence
 

@@ -1993,7 +1993,12 @@ class MainWindow(QtWidgets.QMainWindow):
         meta = self.channel_set.meta
         part = self.channel_set.part_number or "unknown ECU"
         doubts = meta.get("doubts") or {}
-        text = f"{part}  \u00b7  conversions inferred - see docs"
+        # Only the database of the ECU the DAMOS was written for carries this.
+        own_damos = meta.get("damos_addresses") or {}
+        if own_damos:
+            text = f"{part}  \u00b7  conversions from this ECU's own DAMOS"
+        else:
+            text = f"{part}  \u00b7  conversions inferred - see docs"
         if doubts:
             text += f"  \u00b7  {len(doubts)} channels unconfirmed"
         self.ecu_label.setText(text)
@@ -2002,12 +2007,22 @@ class MainWindow(QtWidgets.QMainWindow):
             f"Channel addresses are the {part}'s own, read out of its flash\n"
             f"(Bosch software {software}). On connect the ECU is asked which\n"
             "one it is, and where it keeps each channel being logged.\n\n"
-            "Conversion formulas come from the DAMOS of 8D0907558E (Audi A4,\n"
-            "M3.8.2): there is none for the 06A906018 family. Names are shared\n"
-            "across M3.8 so the formulas are expected to apply, but that is an\n"
-            "inference, not a measurement. Checked against VCDS on the 018CG\n"
-            "only.\n\n"
         )
+        if own_damos:
+            tip += (
+                "Conversion formulas come from the DAMOS of this same ECU, in an\n"
+                f"earlier revision: {own_damos.get('same')} of the "
+                f"{own_damos.get('named')} channels it names are at exactly\n"
+                "the address it gives. Not yet logged on a car.\n\n"
+            )
+        else:
+            tip += (
+                "Conversion formulas come from the DAMOS of 8D0907558E (Audi A4,\n"
+                "M3.8.2): there is none for the 06A906018 family. Names are shared\n"
+                "across M3.8 so the formulas are expected to apply, but that is an\n"
+                "inference, not a measurement. Checked against VCDS on the 018CG\n"
+                "only.\n\n"
+            )
         if doubts:
             tip += (
                 "Address NOT confirmed by this ECU's own code, check against\n"
