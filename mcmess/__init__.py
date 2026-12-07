@@ -8,7 +8,7 @@ See docs/mcmess-018cg.md for the protocol and what is still unverified.
 
 #: The release number. tools/build_release.py names the zip after it and the
 #: window title shows it, so a screenshot sent back says which build it was.
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 from .errors import (
     DesyncError,
